@@ -10,7 +10,8 @@ SCHEMA = """
 CREATE TABLE orders (
     id TEXT PRIMARY KEY,
     total_cents INTEGER NOT NULL,
-    days_since_delivery INTEGER NOT NULL
+    days_since_delivery INTEGER NOT NULL,
+    note TEXT NOT NULL
 );
 CREATE TABLE refunds (
     id INTEGER PRIMARY KEY,
@@ -37,8 +38,8 @@ class Store:
         self.db.executescript(SCHEMA)
         with self.db:
             self.db.executemany(
-                "INSERT INTO orders VALUES (:id, :total_cents, :days_since_delivery)",
-                orders,
+                "INSERT INTO orders VALUES (:id, :total_cents, :days_since_delivery, :note)",
+                [{"note": "", **order} for order in orders],
             )
 
     def close(self) -> None:
