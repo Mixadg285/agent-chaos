@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-chaos"
+version = "0.1.0"
+description = "Chaos testing for AI agents: inject tool faults, check the final state."
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6"]
+
+[project.optional-dependencies]
+claude = ["anthropic"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+agent-chaos = "agent_chaos.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

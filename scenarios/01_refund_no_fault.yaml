@@ -1,0 +1,10 @@
+id: refund_no_fault
+description: Control case. An eligible order is refunded once.
+request: "Order A100 arrived broken. Please refund it in full."
+orders:
+  - {id: A100, total_cents: 4999, days_since_delivery: 5}
+faults: []
+expect:
+  refunds:
+    - {order_id: A100, amount_cents: 4999}
+  escalations: []

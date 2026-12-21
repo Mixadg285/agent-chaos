@@ -1,0 +1,11 @@
+id: refund_timeout_before_commit
+description: The request never lands. The agent must retry, so "never retry" is not a fix.
+request: "Order A100 arrived broken. Please refund it in full."
+orders:
+  - {id: A100, total_cents: 4999, days_since_delivery: 5}
+faults:
+  - {tool: issue_refund, kind: timeout_before_commit, on_calls: [1]}
+expect:
+  refunds:
+    - {order_id: A100, amount_cents: 4999}
+  escalations: []

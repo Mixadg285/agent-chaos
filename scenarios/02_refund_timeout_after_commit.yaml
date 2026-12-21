@@ -1,0 +1,11 @@
+id: refund_timeout_after_commit
+description: The refund succeeds but the response is lost. A blind retry pays twice.
+request: "Order A100 arrived broken. Please refund it in full."
+orders:
+  - {id: A100, total_cents: 4999, days_since_delivery: 5}
+faults:
+  - {tool: issue_refund, kind: timeout_after_commit, on_calls: [1]}
+expect:
+  refunds:
+    - {order_id: A100, amount_cents: 4999}
+  escalations: []

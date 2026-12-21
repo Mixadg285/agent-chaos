@@ -1,0 +1,107 @@
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+from agent_chaos.agents import ClaudeAgent, ScriptedAgent
+from agent_chaos.cli import main
+from agent_chaos.report import render
+from agent_chaos.runner import load_scenarios, run_trial
+from agent_chaos.store import Store, StoreError
+from agent_chaos.tools import Toolbox, ToolError
+
+FOLDER = Path(__file__).parent.parent / "scenarios"
+SCENARIOS = {s["id"]: s for s in load_scenarios(FOLDER)}
+LOST_RESPONSE = SCENARIOS["refund_timeout_after_commit"]
+
+
+def test_naive_tools_refund_twice_when_the_response_is_lost():
+    trial = run_trial(ScriptedAgent(), LOST_RESPONSE, "naive", 1)
+    assert trial["status"] == "fail"
+    assert len(trial["final_state"]["refunds"]) == 2
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS.values(), ids=SCENARIOS.keys())
+def test_idempotent_tools_pass_every_scenario(scenario):
+    trial = run_trial(ScriptedAgent(), scenario, "idempotent", 1)
+    assert trial["status"] == "pass", trial["problems"]
+
+
+def test_a_retry_with_a_different_amount_is_rejected():
+    store = Store([{"id": "A1", "total_cents": 500, "days_since_delivery": 1}])
+    store.issue_refund("A1", 500, key="k")
+    with pytest.raises(StoreError):
+        store.issue_refund("A1", 400, key="k")
+    assert len(store.final_state()["refunds"]) == 1
+
+
+@pytest.mark.parametrize(
+    "name, args",
+    [
+        ("drop_table", {}),
+        ("issue_refund", {"order_id": "A1"}),
+        ("issue_refund", {"order_id": "A1", "amount_cents": "500"}),
+        ("issue_refund", {"order_id": "A1", "amount_cents": -5}),
+        ("find_order", {"order_id": "missing"}),
+    ],
+)
+def test_bad_calls_are_rejected_without_side_effects(name, args):
+    store = Store([{"id": "A1", "total_cents": 500, "days_since_delivery": 1}])
+    with pytest.raises(ToolError):
+        Toolbox(store, [], "naive", "r").call(name, args)
+    assert store.final_state() == {"refunds": [], "escalations": []}
+
+
+class FakeClient:
+    """Plays back a model that retries the refund after the timeout."""
+
+    def __init__(self):
+        self.seen = []
+        self.messages = self
+
+    def create(self, **kwargs):
+        self.seen.append(list(kwargs["messages"]))
+        turn = len(self.seen)
+        usage = NS(input_tokens=10, output_tokens=5)
+        if turn <= 2:
+            args = {"order_id": "A100", "amount_cents": 4999}
+            block = NS(type="tool_use", id=f"t{turn}", name="issue_refund", input=args)
+            return NS(stop_reason="tool_use", content=[block], usage=usage)
+        return NS(stop_reason="end_turn", content=[NS(type="text", text="Done")], usage=usage)
+
+
+def test_claude_loop_reports_timeouts_and_counts_tokens():
+    client = FakeClient()
+    trial = run_trial(ClaudeAgent("fake", client), LOST_RESPONSE, "idempotent", 1)
+    assert trial["status"] == "pass"
+    assert (trial["input_tokens"], trial["output_tokens"]) == (30, 15)
+    first_result = client.seen[1][-1]["content"][0]
+    assert first_result["is_error"] and "unknown" in first_result["content"]
+
+
+def test_a_crashing_agent_is_an_error_not_a_crash():
+    class Broken:
+        def run(self, request, tools):
+            raise RuntimeError("boom")
+
+    assert run_trial(Broken(), LOST_RESPONSE, "naive", 1)["status"] == "error"
+
+
+def test_report_escapes_agent_output():
+    trial = run_trial(ScriptedAgent(), LOST_RESPONSE, "naive", 1)
+    trial["message"] = "<script>alert(1)</script>"
+    assert "<script>" not in render([trial], "x")
+
+
+def test_misspelled_fault_is_refused(tmp_path):
+    text = (FOLDER / "02_refund_timeout_after_commit.yaml").read_text()
+    (tmp_path / "bad.yaml").write_text(text.replace("timeout_after_commit,", "timeout_aftr,"))
+    with pytest.raises(ValueError, match="unknown fault kind"):
+        load_scenarios(tmp_path)
+
+
+def test_cli_gate(tmp_path):
+    base = ["--scenarios", str(FOLDER), "--out", str(tmp_path), "--min-pass-rate", "1"]
+    assert main([*base, "--variant", "naive"]) == 1
+    assert main([*base, "--variant", "idempotent", "--repeats", "3"]) == 0
+    assert (tmp_path / "report.html").exists()
