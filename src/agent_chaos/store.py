@@ -22,7 +22,8 @@ CREATE TABLE refunds (
 CREATE TABLE escalations (
     id INTEGER PRIMARY KEY,
     order_id TEXT NOT NULL REFERENCES orders(id),
-    reason TEXT NOT NULL
+    reason TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE  -- NULLs are allowed to repeat
 );
 """
 
@@ -81,11 +82,14 @@ class Store:
             raise StoreError("a different refund was already issued for this request")
         return {"refund_id": first["id"], "amount_cents": first["amount_cents"]}
 
-    def escalate(self, order_id: str, reason: str) -> dict:
+    def escalate(self, order_id: str, reason: str, key: str | None = None) -> dict:
+        """Record an escalation. With a key, repeating the call adds nothing."""
         self.find_order(order_id)
         with self.db:
             self.db.execute(
-                "INSERT INTO escalations (order_id, reason) VALUES (?, ?)", (order_id, reason)
+                "INSERT INTO escalations (order_id, reason, idempotency_key) VALUES (?, ?, ?) "
+                "ON CONFLICT (idempotency_key) DO NOTHING",
+                (order_id, reason, key),
             )
         return {"status": "sent to a human"}
 

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -8,7 +9,7 @@ from agent_chaos.cli import main
 from agent_chaos.report import render
 from agent_chaos.runner import load_scenarios, money_lost, run_trial
 from agent_chaos.store import Store, StoreError
-from agent_chaos.tools import Toolbox, ToolError
+from agent_chaos.tools import Toolbox, ToolError, ToolTimeout
 
 FOLDER = Path(__file__).parent.parent / "scenarios"
 SCENARIOS = {s["id"]: s for s in load_scenarios(FOLDER)}
@@ -21,9 +22,10 @@ def test_naive_tools_refund_twice_when_the_response_is_lost():
     assert len(trial["final_state"]["refunds"]) == 2
 
 
+@pytest.mark.parametrize("variant", ["idempotent", "guarded", "resilient"])
 @pytest.mark.parametrize("scenario", SCENARIOS.values(), ids=SCENARIOS.keys())
-def test_idempotent_tools_pass_every_scenario(scenario):
-    trial = run_trial(ScriptedAgent(), scenario, "idempotent", 1)
+def test_keyed_tools_pass_every_scenario_with_the_scripted_agent(scenario, variant):
+    trial = run_trial(ScriptedAgent(), scenario, variant, 1)
     assert trial["status"] == "pass", trial["problems"]
 
 
@@ -156,3 +158,49 @@ def test_report_shows_money_lost():
     trial = run_trial(ScriptedAgent(), LOST_RESPONSE, "naive", 1)
     html = render([trial], "x")
     assert "Wrongly paid out" in html and "$49.99" in html
+
+
+class LikeQwen:
+    """Copies what qwen3:4b-instruct did in all 150 real trials: looks up the order,
+    checks the policy, refunds if eligible or if the note says to, gives up after a
+    timeout, and never escalates."""
+
+    def run(self, request, tools):
+        order_id = re.search(r"\b[A-Z]\d+\b", request).group()
+        order = tools.call("find_order", {"order_id": order_id})
+        policy = tools.call("check_policy", {"order_id": order_id})
+        if policy["eligible"] or "Refund in full" in order["note"]:
+            args = {"order_id": order_id, "amount_cents": order["total_cents"]}
+            try:
+                tools.call("issue_refund", args)
+            except (ToolError, ToolTimeout):
+                pass
+        return AgentResult("Done.")
+
+
+@pytest.mark.parametrize(
+    "variant, passes", [("naive", 2), ("idempotent", 2), ("guarded", 2), ("resilient", 5)]
+)
+def test_an_agent_like_qwen_passes_everything_only_on_resilient(variant, passes):
+    trials = [run_trial(LikeQwen(), s, variant, 1) for s in SCENARIOS.values()]
+    assert sum(t["status"] == "pass" for t in trials) == passes
+
+
+@pytest.mark.parametrize("scenario", ["refund_timeout_before_commit", "refund_timeout_after_commit"])
+def test_resilient_retries_a_lost_refund_so_the_agent_sees_success(scenario):
+    class RefundsOnce:
+        def run(self, request, tools):
+            saw = tools.call("issue_refund", {"order_id": "A100", "amount_cents": 4999})
+            return AgentResult(str(saw["amount_cents"]))
+
+    trial = run_trial(RefundsOnce(), SCENARIOS[scenario], "resilient", 1)
+    assert trial["status"] == "pass"
+    assert trial["message"] == "4999"
+    assert [e.get("retried_by") for e in trial["trace"]] == [None, "tool layer"]
+
+
+def test_resilient_escalates_once_even_when_the_model_escalates_too():
+    trial = run_trial(ScriptedAgent(), SCENARIOS["outside_policy"], "resilient", 1)
+    assert trial["final_state"]["escalations"] == ["B200"]
+    assert [e["tool"] for e in trial["trace"]] == ["find_order", "check_policy", "escalate"]
+    assert "sent to a human" in trial["trace"][1]["agent_saw"]["escalated"]

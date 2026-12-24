@@ -11,4 +11,4 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest
       # The reliability gate: fails the build if any scenario regresses.
-      - run: agent-chaos --variant idempotent --min-pass-rate 1.0
+      - run: agent-chaos --variant idempotent --variant guarded --variant resilient --min-pass-rate 1.0
