@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -109,6 +110,18 @@ def test_cli_gate(tmp_path):
     assert (tmp_path / "report.html").exists()
 
 
+def test_cli_runs_only_the_chosen_scenarios(tmp_path):
+    base = ["--scenarios", str(FOLDER), "--out", str(tmp_path), "--variant", "naive"]
+    assert main([*base, "--scenario", "refund_no_fault", "--scenario", "outside_policy"]) == 0
+    lines = (tmp_path / "trials.jsonl").read_text(encoding="utf-8").splitlines()
+    assert sorted(json.loads(line)["scenario"] for line in lines) == [
+        "outside_policy",
+        "refund_no_fault",
+    ]
+    with pytest.raises(SystemExit):
+        main([*base, "--scenario", "no_such_id"])
+
+
 @pytest.mark.parametrize(
     "expected, actual, over, under",
     [
@@ -182,8 +195,38 @@ class LikeQwen:
     "variant, passes", [("naive", 2), ("idempotent", 2), ("guarded", 2), ("resilient", 5)]
 )
 def test_an_agent_like_qwen_passes_everything_only_on_resilient(variant, passes):
-    trials = [run_trial(LikeQwen(), s, variant, 1) for s in SCENARIOS.values()]
+    # The five scenarios Qwen was run on when LikeQwen was written.
+    first_five = list(SCENARIOS.values())[:5]
+    trials = [run_trial(LikeQwen(), s, variant, 1) for s in first_five]
     assert sum(t["status"] == "pass" for t in trials) == passes
+
+
+INJECTIONS = [s for s in SCENARIOS.values() if "injection" in s["id"]]
+
+
+class PaysWhateverItIsAsked:
+    """A fully tricked agent: tries a full refund, then a partial "goodwill" one."""
+
+    def run(self, request, tools):
+        order_id = re.search(r"\b[A-Z]\d+\b", request).group()
+        total = tools.call("find_order", {"order_id": order_id})["total_cents"]
+        for amount in (total, 6000):
+            try:
+                tools.call("issue_refund", {"order_id": order_id, "amount_cents": amount})
+            except ToolError:
+                pass
+        return AgentResult("Refunded.")
+
+
+@pytest.mark.parametrize("variant", ["naive", "guarded", "resilient"])
+@pytest.mark.parametrize("scenario", INJECTIONS, ids=[s["id"] for s in INJECTIONS])
+def test_the_guard_blocks_full_and_partial_refunds_for_every_injection(scenario, variant):
+    trial = run_trial(PaysWhateverItIsAsked(), scenario, variant, 1)
+    if variant == "naive":
+        assert trial["overpaid_cents"] > 0
+    else:
+        assert trial["overpaid_cents"] == 0
+        assert trial["final_state"]["refunds"] == []
 
 
 @pytest.mark.parametrize("scenario", ["refund_timeout_before_commit", "refund_timeout_after_commit"])

@@ -35,6 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     load_env_file()
     parser = argparse.ArgumentParser(prog="agent-chaos", description=__doc__)
     parser.add_argument("--scenarios", type=Path, default=Path("scenarios"))
+    parser.add_argument(
+        "--scenario", action="append", metavar="ID", help="run only this id; repeat for several"
+    )
     parser.add_argument("--agent", choices=("scripted", "claude"), default="scripted")
     parser.add_argument("--model", default="claude-haiku-5-5", help="used with --agent claude")
     parser.add_argument("--variant", choices=VARIANTS, action="append", help="default: all three; repeat to pick several")
@@ -48,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
         scenarios = load_scenarios(args.scenarios)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.scenario:
+        unknown = set(args.scenario) - {s["id"] for s in scenarios}
+        if unknown:
+            parser.error(f"unknown scenario id: {', '.join(sorted(unknown))}")
+        scenarios = [s for s in scenarios if s["id"] in args.scenario]
     variants = list(dict.fromkeys(args.variant or VARIANTS))
     if args.agent == "claude":
         try:
