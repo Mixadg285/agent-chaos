@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scenarios", type=Path, default=Path("scenarios"))
     parser.add_argument("--agent", choices=("scripted", "claude"), default="scripted")
     parser.add_argument("--model", default="claude-haiku-5-5", help="used with --agent claude")
-    parser.add_argument("--variant", choices=VARIANTS, action="append", help="default: both")
+    parser.add_argument("--variant", choices=VARIANTS, action="append", help="default: all three; repeat to pick several")
     parser.add_argument("--repeats", type=_positive, default=1)
     parser.add_argument("--workers", type=_positive, default=4)
     parser.add_argument("--out", type=Path, default=Path("runs/latest"))
