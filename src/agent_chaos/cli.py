@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import os
 from pathlib import Path
 
 from .agents import ClaudeAgent, ScriptedAgent
@@ -19,8 +20,19 @@ def _positive(value: str) -> int:
         raise argparse.ArgumentTypeError("must be at least 1")
     return number
 
+def load_env_file(path: Path = Path(".env")) -> None:
+    """Load KEY=value lines. Settings already in the environment win."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"'))
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()
     parser = argparse.ArgumentParser(prog="agent-chaos", description=__doc__)
     parser.add_argument("--scenarios", type=Path, default=Path("scenarios"))
     parser.add_argument("--agent", choices=("scripted", "claude"), default="scripted")

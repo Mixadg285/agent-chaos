@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .store import Store, StoreError
 
-VARIANTS = ("naive", "idempotent")
+VARIANTS = ("naive", "idempotent", "guarded")
 FAULT_KINDS = ("timeout_before_commit", "timeout_after_commit")
 
 
@@ -93,11 +93,15 @@ class Toolbox:
                 raise ToolError(f"{key} must be of type {kind}")
 
         extra = {}
-        if name == "issue_refund" and self.variant == "idempotent":
-            # The tool layer owns the key, not the model: a model could invent a
-            # new key on retry, which would defeat the protection.
+        if name == "issue_refund" and self.variant != "naive":
+            # The tool layer owns the key, not the model.
             extra["key"] = f"{self.request_id}:{args['order_id']}"
         try:
+            if name == "issue_refund" and self.variant == "guarded":
+                # Enforce policy here, so a tricked model still can't overpay.
+                limit = self.store.check_policy(args["order_id"])["max_refund_cents"]
+                if args["amount_cents"] > limit:
+                    raise ToolError("refund rejected: not allowed by policy, escalate instead")
             return getattr(self.store, name)(**args, **extra)
         except StoreError as exc:
             raise ToolError(str(exc)) from exc
