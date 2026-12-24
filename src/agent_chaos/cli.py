@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from .agents import ClaudeAgent, ScriptedAgent
-from .report import render
+from .report import dollars, render
 from .runner import load_scenarios, pass_rate, run_all
 from .tools import VARIANTS
 
@@ -71,7 +71,12 @@ def main(argv: list[str] | None = None) -> int:
         group = [t for t in trials if t["variant"] == variant]
         rate = pass_rate(group)
         below = below or (args.min_pass_rate is not None and rate < args.min_pass_rate)
-        print(f"\n{variant}: {rate:.0%} of {len(group)} trials passed")
+        over = sum(t["overpaid_cents"] for t in group)
+        under = sum(t["underpaid_cents"] for t in group)
+        print(
+            f"\n{variant}: {rate:.0%} of {len(group)} trials passed, "
+            f"{dollars(over)} wrongly paid out, {dollars(under)} owed but not paid"
+        )
         for t in group:
             print(f"  {t['status'].upper():5} {t['scenario']} (run {t['repeat']})")
             for problem in t["problems"]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -54,6 +55,26 @@ def check(expected: dict, actual: dict) -> list[str]:
     return problems
 
 
+def money_lost(expected: dict, actual: dict) -> dict:
+    """Cents paid beyond, and short of, what each order should have received.
+
+    Counted per order, so overpaying one order never hides underpaying another.
+    """
+
+    def paid(state: dict) -> Counter:
+        totals = Counter()
+        for r in state["refunds"]:
+            totals[r["order_id"]] += r["amount_cents"]
+        return totals
+
+    should, did = paid(expected), paid(actual)
+    # Counter subtraction keeps only the positive differences.
+    return {
+        "overpaid_cents": sum((did - should).values()),
+        "underpaid_cents": sum((should - did).values()),
+    }
+
+
 def run_trial(agent, scenario: dict, variant: str, repeat: int) -> dict:
     store = Store(scenario["orders"])
     request_id = f"{scenario['id']}-{variant}-{repeat}"
@@ -79,6 +100,8 @@ def run_trial(agent, scenario: dict, variant: str, repeat: int) -> dict:
         trial["problems"] = [f"{type(exc).__name__}: {exc}"]
     trial["seconds"] = round(time.perf_counter() - started, 4)
     trial["final_state"] = store.final_state()
+    # Outside the try: money that moved before a crash still counts.
+    trial.update(money_lost(scenario["expect"], trial["final_state"]))
     trial["trace"] = tools.trace
     store.close()
     return trial
